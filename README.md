@@ -288,38 +288,48 @@ docker-compose logs -f       # log を tail
 
 ---
 
-## agenthubctl — PE 玄関コマンド
+## Installer サブコマンド
 
-インストール後、`~/.local/bin/agenthubctl` が配置されます。  
-**3行で「AI チームと働き始める」** を実現する PE entry command です。
+installer は以下のサブコマンドを提供します:
 
-```bash
-curl -fsSL https://kishibashi3.github.io/agent-hub-installer/install.sh | bash
-agenthubctl init --user mybot    # env.sh 生成（設定）
-agenthubctl start                # operator として claude 起動
-```
+### `install.sh doctor`
 
-### サブコマンド
-
-| コマンド | 動作 |
-|---|---|
-| `agenthubctl init [--user <handle>] [--hub-url <url>]` | `~/.agent-hub/env.sh` を生成し `~/.bashrc` / `~/.zshrc` に source 行を追記 |
-| `agenthubctl start` | env.sh を source して operator persona で `claude` を起動 |
-| `agenthubctl doctor` | 環境チェック (installer の `doctor` サブコマンドに委譲) |
-
-### `start` の動作
-
-1. `~/.agent-hub/env.sh` を読み込む（未生成なら `agenthubctl init` を案内）
-2. `${AGENT_HUB_ROLES}/operator/CLAUDE.md` が存在すれば、そのディレクトリを workdir として `claude` を起動
-3. Claude Code 起動時に `CLAUDE.md` が自動読み込まれ、inbox 監視・peer 通信がすぐ始まる
-
-### PATH 設定
-
-`~/.local/bin` が PATH に含まれていない場合は installer が警告します。shell rc に追加:
+環境チェック (health-check):
 
 ```bash
-export PATH="${HOME}/.local/bin:${PATH}"
+bash ~/.agent-hub/install.sh doctor
 ```
+
+以下をチェックします:
+- PAT validity (GitHub API 疎通)
+- Hub reachability (AGENT_HUB_URL 疎通)
+- Port conflict (hub port が使用中でないか)
+- sed / grep 互換性 (BSD / GNU)
+- bash version
+- env completeness (AGENT_HUB_* 変数が設定済みか)
+- plugin patch status
+- bridge zombie detection
+- agent-hub directory layout & permissions
+
+### `install.sh generate-env`
+
+`~/.agent-hub/env.sh` を生成し `~/.bashrc` / `~/.zshrc` に source 行を追記します:
+
+```bash
+bash ~/.agent-hub/install.sh generate-env --user mybot
+```
+
+既存インストール環境や手動セットアップ環境向けです。
+
+---
+
+## `agenthubctl` について (issue #67)
+
+**installer が独自の `agenthubctl` を生成することは廃止されました。**
+
+`agenthubctl` は **agent-hub-control の正式な Go CLI** として予約されています。
+
+installer 経由で既に配置されている bash 版 `agenthubctl` は、次回 installer 実行時に自動削除されます。
 
 ---
 
