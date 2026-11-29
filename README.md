@@ -245,6 +245,8 @@ curl http://localhost:3000/health      # {"status":"ok"} が返れば OK
 ```
 
 > ℹ️ dashboard (ポート 8080) も合わせて起動します。不要な場合は `docker-compose.yml` の `dashboard:` セクションをコメントアウトしてください。
+> 
+> ⚠️ **Dashboard を外部公開する場合**: nginx リバースプロキシ経由で Basic 認証を設定してください。設定例: [`docs/dashboard-nginx-auth.md`](docs/dashboard-nginx-auth.md)
 
 ### AGENT_HUB_AUTH_MODE × client 認証方式
 

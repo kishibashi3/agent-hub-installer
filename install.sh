@@ -325,6 +325,8 @@ check_prereqs() {
   # uv が Python 管理を担うため python3 直接 check は廃止。
   # uv がなければ installer を進められないため early reject。
   check_command uv "Install uv from https://docs.astral.sh/uv/getting-started/installation/"
+  # git は uv tool install が git+https を引くため必須 (Tier 不問)。
+  check_command git "Install git from https://git-scm.com/downloads"
 
   # Docker は **`--hub-mode self-host` の時のみ必須** (= PR #2 review Suggestion 1 反映、
   # Minor 3 の natural 延長)。 public mode (= agent-hub-ki.fly.dev に接続) では
@@ -900,7 +902,7 @@ services:
     container_name: agent-hub-dashboard
     restart: unless-stopped
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     volumes:
       - ./data:/app/data:ro
     environment:
@@ -1147,22 +1149,22 @@ PYTHON_EOF
 start_bridge() {
   info "Starting bridge worker in background (logs: ${AGENT_HUB_DIR}/logs/bridge.log)..."
   if [[ "${DRY_RUN}" == "yes" ]]; then
-    c_dim "[dry-run] would spawn: AGENT_HUB_URL=<url> agent-hub-bridge-claude --user ${USER_HANDLE}"
+    c_dim "[dry-run] would spawn: AGENT_HUB_URL=<url> agent-hub-bridge-claude --participant ${USER_HANDLE}"
     return
   fi
 
   # Minor 2 反映: 既に bridge が動いていれば respawn しない (= idempotency 100% 担保)。
-  # pgrep で `agent-hub-bridge-claude --user <handle>` を grep、
+  # pgrep で `agent-hub-bridge-claude --participant <handle>` を grep、
   # 同 handle の bridge が見つかれば skip + hint。
-  if pgrep -f "agent-hub-bridge-claude.*--user.*${USER_HANDLE}" >/dev/null 2>&1; then
+  if pgrep -f "agent-hub-bridge-claude.*--participant.*${USER_HANDLE}" >/dev/null 2>&1; then
     local existing_pid
-    existing_pid=$(pgrep -f "agent-hub-bridge-claude.*--user.*${USER_HANDLE}" | head -1)
+    existing_pid=$(pgrep -f "agent-hub-bridge-claude.*--participant.*${USER_HANDLE}" | head -1)
     warn "Bridge worker already running (PID: ${existing_pid}). Skipping spawn."
     warn "  → to respawn: kill ${existing_pid} && rerun installer"
     return
   fi
 
-  # bridge CLI は --user <handle> + env vars 方式 (--config フラグは未実装)。
+  # bridge CLI は --participant <handle> + env vars 方式 (--config フラグは未実装)。
   # AGENT_HUB_URL は resolve_hub_url() で既に export 済み。
   # .env が存在する場合は source して bridge に伝播させる (.env 内の値が優先)。
   # AGENT_HUB_GITHUB_PAT は caller env から継承 (秘密情報をファイルに書かない)。
@@ -1185,11 +1187,66 @@ start_bridge() {
   # nohup + & で daemonize + disown で shell 親子関係を切断 (= Suggestion (a) 反映、
   # SIGHUP propagation を防ぐ)。 stdout/stderr を log file に redirect。
   nohup agent-hub-bridge-claude \
-    --user "${USER_HANDLE}" \
+    --participant "${USER_HANDLE}" \
     > "${AGENT_HUB_DIR}/logs/bridge.log" 2>&1 &
   local spawn_pid=$!
   disown "${spawn_pid}" 2>/dev/null || true   # Suggestion (a): job control 切断
   ok "Bridge worker spawned (PID: ${spawn_pid}) ✅"
+}
+
+verify_bridge_connection() {
+  # Bug2b 是正: PAT 設定済み + 未接続 → 非 0 exit (真の異常)、
+  # PAT 未設定 + 未接続 → exit 0 (pending 明示、Tier1 first-run を誤って失敗扱いしない)。
+  # spawn した bridge プロセスが死んでいたら timeout を待たず即 fail-fast。
+  if [[ "${DRY_RUN}" == "yes" ]]; then
+    c_dim "[dry-run] would verify bridge connection"
+    return 0
+  fi
+
+  info "Verifying bridge connection..."
+
+  # Fail-fast: spawn 直後にプロセスが死んでいないか確認 (1秒待って確認)
+  sleep 1
+  if ! pgrep -f "agent-hub-bridge-claude.*--participant.*${USER_HANDLE}" >/dev/null 2>&1; then
+    err "Bridge process died immediately after spawn."
+    err "  → Check logs: tail -20 ${AGENT_HUB_DIR}/logs/bridge.log"
+    return 1
+  fi
+
+  # 接続確認: 数秒待って bridge log から "registered" を確認
+  local timeout=10
+  local waited=0
+  local connected=0
+  while [[ "${waited}" -lt "${timeout}" ]]; do
+    if grep -q "registered" "${AGENT_HUB_DIR}/logs/bridge.log" 2>/dev/null; then
+      connected=1
+      break
+    fi
+    sleep 1
+    waited=$((waited + 1))
+  done
+
+  local pat_set=0
+  if [[ -n "${AGENT_HUB_GITHUB_PAT:-}" ]]; then
+    pat_set=1
+  elif command -v gh >/dev/null 2>&1 && gh auth token >/dev/null 2>&1; then
+    pat_set=1
+  fi
+
+  if [[ "${connected}" -eq 1 ]]; then
+    ok "Bridge connected successfully ✅"
+    return 0
+  elif [[ "${pat_set}" -eq 0 ]]; then
+    # PAT 未設定 + 未接続 = 想定どおりの pending 状態
+    warn "Bridge not connected yet (AGENT_HUB_GITHUB_PAT not set)."
+    warn "  → Set PAT in opening ceremony step [1/4] to complete setup."
+    return 0
+  else
+    # PAT 設定済み + 未接続 = 真の異常
+    err "Bridge failed to connect despite PAT being set."
+    err "  → Check logs: tail -20 ${AGENT_HUB_DIR}/logs/bridge.log"
+    return 1
+  fi
 }
 
 # ============================================================
@@ -1509,9 +1566,9 @@ print_summary() {
   echo "  Bridge log : tail -f ~/.agent-hub/logs/bridge.log"
   echo "  Bridge PID : pgrep -f agent-hub-bridge-claude"
   echo "  Restart    : export AGENT_HUB_GITHUB_PAT=\$(gh auth token)  # gh なし? → 手動で export"
-  echo "               pkill -f \"agent-hub-bridge-claude.*--user.*${USER_HANDLE}\" || true"
+  echo "               pkill -f \"agent-hub-bridge-claude.*--participant.*${USER_HANDLE}\" || true"
   echo "               source ${AGENT_HUB_DIR}/env.sh"
-  echo "               nohup agent-hub-bridge-claude --user ${USER_HANDLE} \\"
+  echo "               nohup agent-hub-bridge-claude --participant ${USER_HANDLE} \\"
   echo "                 >> ~/.agent-hub/logs/bridge.log 2>&1 &"
   c_dim "  Full guide : https://github.com/kishibashi3/agent-hub-installer/blob/main/README.md"
   echo
@@ -1612,7 +1669,21 @@ main() {
   install_autostart_unit
 
   start_bridge
-  print_summary
+
+  # Bug2b 是正: bridge 接続を確認してから summary を表示
+  if verify_bridge_connection; then
+    print_summary
+  else
+    # PAT 設定済み + 未接続 = 真の異常 → success 文言を出さず非 0 exit
+    echo
+    c_red "════════════════════════════════════════════════════════"
+    c_red "  Installation incomplete — bridge connection failed"
+    c_red "════════════════════════════════════════════════════════"
+    echo
+    err "Bridge failed to connect. Check logs and retry."
+    err "  → Logs: tail -20 ${AGENT_HUB_DIR}/logs/bridge.log"
+    exit 1
+  fi
 
   # CE + self-host: admin setup ガイダンスを print (= deployment init gate の次のステップを案内)
   if [[ "${HUB_MODE}" == "self-host" ]] && [[ "${EDITION}" == "community" ]]; then
