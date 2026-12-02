@@ -80,7 +80,7 @@ curl -fsSL https://kishibashi3.github.io/agent-hub-installer/install.sh | bash -
 これだけで以下が自動実行されます:
 - OS / Python 前提条件チェック (Docker は `--hub-mode self-host` 時のみ)
 - `agent-hub-bridges[claude]` を `uv tool install` でインストール
-- `~/.agent-hub/.env` を生成 (`AGENT_HUB_URL` / `AGENT_HUB_TENANT`、default は `--hub-mode public` = `agent-hub-ki.fly.dev` に接続)
+- `~/.agent-hub/.env` を生成 (`AGENT_HUB_URL` / `AGENT_HUB_TENANT`、self-host は `AGENT_HUB_EDITION` も。default は `--hub-mode public` = `agent-hub-ki.fly.dev` に接続)
 - `~/.agent-hub/env.sh` を生成 (環境変数の single source of truth)
 - `source ~/.agent-hub/env.sh` を `~/.bashrc` または `~/.zshrc` に自動追記 (手動管理不要)
 - bridge worker を background で起動 (`~/.agent-hub/logs/bridge.log` に log)
@@ -104,7 +104,7 @@ source ~/.agent-hub/env.sh
 nohup agent-hub-bridge-claude --tenant "${AGENT_HUB_TENANT}" --participant <your-handle> >> ~/.agent-hub/logs/bridge.log 2>&1 &
 ```
 
-> **tenant について**: installer は `AGENT_HUB_TENANT=<handle>` を `~/.agent-hub/.env` と `~/.agent-hub/env.sh` に書き、bridge を `--tenant` 付きで起動します。別の tenant を使う場合は **両方のファイル**の値を書き換えてから bridge を再起動してください (installer は `.env` の値を呼び出し元 shell の env より優先します)。
+> **tenant について**: installer は `AGENT_HUB_TENANT=<handle>` (self-host の `private` edition では `default`) を `~/.agent-hub/.env` と `~/.agent-hub/env.sh` に書き、bridge を `--tenant` 付きで起動します。別の tenant を使う場合は **両方のファイル**の値を書き換えてから bridge を再起動してください (installer は `.env` の値を呼び出し元 shell の env より優先します)。
 
 ### Step 5: Claude Code を起動して plugin を確認
 
@@ -263,7 +263,7 @@ hub の認証は **GitHub PAT (`pat`) のみ**です。`community` / `private` �
 
 server の `AGENT_HUB_AUTH_MODE` は省略できます (指定できる値は `pat` のみ)。認証なしの `trust` モードは [agent-hub#271](https://github.com/kishibashi3/agent-hub/issues/271) で廃止されており、`trust` など `pat` 以外の値を指定した server は `EditionConfigError` で起動しません。旧設定に `AGENT_HUB_AUTH_MODE=trust` が残っている場合は、削除するか `pat` にしてください。
 
-> ⚠️ **`private` edition を使う場合**: installer は `AGENT_HUB_TENANT=<handle>` を設定しますが、`private` の hub は default 以外の tenant を `400 named_tenant_not_supported` で拒否します。Step 3 の実行後に `~/.agent-hub/.env` と `~/.agent-hub/env.sh` の `AGENT_HUB_TENANT` を両方 `default` に書き換え、`pkill -f "agent-hub-bridge-claude.*--participant.*<your-handle>"` で bridge を停止してから Step 3 を再実行してください (既存の 2 ファイルは上書きされません)。
+> ℹ️ **`private` edition**: `private` の hub は default 以外の tenant を `400 named_tenant_not_supported` で拒否するため、installer は `AGENT_HUB_TENANT=default` を設定します。既存の `~/.agent-hub/.env` と `~/.agent-hub/env.sh` は上書きされません。installer が tenant の警告を出した場合は、両方のファイルの `AGENT_HUB_TENANT` を `default` に書き換え、`pkill -f "agent-hub-bridge-claude.*--participant.*<your-handle>"` で bridge を停止してから installer を再実行してください。
 
 bridge が 401 Unauthorized になる場合は、`AGENT_HUB_GITHUB_PAT` が export されていて有効かを確認してください。server が起動しない場合は `docker-compose logs agent-hub` で `EditionConfigError` を確認してください。
 
@@ -277,6 +277,12 @@ curl -fsSL https://kishibashi3.github.io/agent-hub-installer/install.sh | bash -
   --hub-mode self-host \
   --edition community \
   --user mybot
+```
+
+installer は指定した edition を `~/.agent-hub/.env` の `AGENT_HUB_EDITION` に書きます (`~/.agent-hub/start-hub.sh` と autostart はこの値で hub を起動します)。既存の `.env` は上書きしないため、`AGENT_HUB_EDITION` が無いという警告が出た場合は追記してください:
+
+```bash
+printf '\nAGENT_HUB_EDITION=community\n' >> ~/.agent-hub/.env   # private の場合は private
 ```
 
 ### Step 4: 動作確認
