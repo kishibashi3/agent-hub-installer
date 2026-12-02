@@ -98,11 +98,13 @@ tail -20 ~/.agent-hub/logs/bridge.log
 `registered` または `connected` が見えれば OK。見えない場合は `AGENT_HUB_GITHUB_PAT` が正しく export されているか確認してから bridge を再起動してください (`<your-handle>` は `--user` で指定した handle に置き換えてください):
 
 ```bash
-pkill -f "agent-hub-bridge-claude.*--user.*<your-handle>"
+pkill -f "agent-hub-bridge-claude.*--participant.*<your-handle>"
 export AGENT_HUB_GITHUB_PAT=$(gh auth token)   # gh なし? → https://github.com/settings/tokens (scope: read:user)
 source ~/.agent-hub/env.sh
-nohup agent-hub-bridge-claude --user <your-handle> >> ~/.agent-hub/logs/bridge.log 2>&1 &
+nohup agent-hub-bridge-claude --tenant "${AGENT_HUB_TENANT}" --participant <your-handle> >> ~/.agent-hub/logs/bridge.log 2>&1 &
 ```
+
+> **tenant について**: installer は `AGENT_HUB_TENANT=<handle>` を `~/.agent-hub/.env` と `~/.agent-hub/env.sh` に書き、bridge を `--tenant` 付きで起動します。別の tenant を使う場合は **両方のファイル**の値を書き換えてから bridge を再起動してください (installer は `.env` の値を呼び出し元 shell の env より優先します)。
 
 ### Step 5: Claude Code を起動して plugin を確認
 
