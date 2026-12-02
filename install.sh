@@ -989,8 +989,31 @@ PYTHON_EOF
 
 start_bridge() {
   info "Starting bridge worker in background (logs: ${AGENT_HUB_DIR}/logs/bridge.log)..."
+  # bridge CLI は --participant <handle> + env vars 方式 (--config フラグは未実装)。
+  # AGENT_HUB_URL は resolve_hub_url() で既に export 済み。
+  # .env が存在する場合は source して bridge に伝播させる (.env 内の値が優先)。
+  # AGENT_HUB_GITHUB_PAT は caller env から継承 (秘密情報をファイルに書かない)。
+  if [[ -f "${AGENT_HUB_DIR}/.env" ]]; then
+    # shellcheck source=/dev/null
+    set -a; source "${AGENT_HUB_DIR}/.env"; set +a
+  fi
+  # AGENT_HUB_URL: resolve_hub_url() + .env source により必ず設定済み。
+  # fly.dev 固定 default への silent fallback を廃止 (issue #20 修正と整合)。
+  : "${AGENT_HUB_URL:=${AGENT_HUB_URL}}"       # no-op: resolve_hub_url() で export 済み
+  # AGENT_HUB_TENANT: --user 指定 handle を正本とする (write_env_file() と統一)。
+  # 未設定 / 空のまま handle で補うときは黙らず警告する (issue #65)。
+  if [[ -z "${AGENT_HUB_TENANT:-}" ]]; then
+    # fresh install の dry-run は .env がまだ無いだけなので警告しない。
+    if [[ "${DRY_RUN}" != "yes" || -f "${AGENT_HUB_DIR}/.env" ]]; then
+      warn "AGENT_HUB_TENANT is unset → using the bridge handle '${USER_HANDLE}' as tenant."
+      warn "  To join another tenant, set AGENT_HUB_TENANT in ${AGENT_HUB_DIR}/.env and env.sh"
+    fi
+    AGENT_HUB_TENANT="${USER_HANDLE}"
+  fi
+  export AGENT_HUB_URL AGENT_HUB_TENANT
+
   if [[ "${DRY_RUN}" == "yes" ]]; then
-    c_dim "[dry-run] would spawn: AGENT_HUB_URL=<url> agent-hub-bridge-claude --participant ${USER_HANDLE}"
+    c_dim "[dry-run] would spawn: AGENT_HUB_URL=<url> agent-hub-bridge-claude --tenant ${AGENT_HUB_TENANT} --participant ${USER_HANDLE}"
     return
   fi
 
@@ -1005,21 +1028,6 @@ start_bridge() {
     return
   fi
 
-  # bridge CLI は --participant <handle> + env vars 方式 (--config フラグは未実装)。
-  # AGENT_HUB_URL は resolve_hub_url() で既に export 済み。
-  # .env が存在する場合は source して bridge に伝播させる (.env 内の値が優先)。
-  # AGENT_HUB_GITHUB_PAT は caller env から継承 (秘密情報をファイルに書かない)。
-  if [[ -f "${AGENT_HUB_DIR}/.env" ]]; then
-    # shellcheck source=/dev/null
-    set -a; source "${AGENT_HUB_DIR}/.env"; set +a
-  fi
-  # AGENT_HUB_URL: resolve_hub_url() + .env source により必ず設定済み。
-  # fly.dev 固定 default への silent fallback を廃止 (issue #20 修正と整合)。
-  : "${AGENT_HUB_URL:=${AGENT_HUB_URL}}"       # no-op: resolve_hub_url() で export 済み
-  # AGENT_HUB_TENANT: --user 指定 handle を正本とする (write_env_file() と統一)。
-  : "${AGENT_HUB_TENANT:=${USER_HANDLE}}"
-  export AGENT_HUB_URL AGENT_HUB_TENANT
-
   if [[ -z "${AGENT_HUB_GITHUB_PAT:-}" ]]; then
     warn "AGENT_HUB_GITHUB_PAT is not set. Bridge will fail to authenticate."
     warn "  Set it with: export AGENT_HUB_GITHUB_PAT=<your-github-pat>"
@@ -1027,7 +1035,11 @@ start_bridge() {
 
   # nohup + & で daemonize + disown で shell 親子関係を切断 (= Suggestion (a) 反映、
   # SIGHUP propagation を防ぐ)。 stdout/stderr を log file に redirect。
+  # --tenant は env 任せにせず明示的に渡す (issue #65)。
+  # --participant より前に置くこと: 後ろに置くと上の pgrep pattern (`--participant.*<handle>`) が
+  # tenant 名にも当たり、 同 tenant の別 participant の bridge を「起動済み」と誤判定する。
   nohup agent-hub-bridge-claude \
+    --tenant "${AGENT_HUB_TENANT}" \
     --participant "${USER_HANDLE}" \
     > "${AGENT_HUB_DIR}/logs/bridge.log" 2>&1 &
   local spawn_pid=$!
@@ -1409,7 +1421,7 @@ print_summary() {
   echo "  Restart    : export AGENT_HUB_GITHUB_PAT=\$(gh auth token)  # gh なし? → 手動で export"
   echo "               pkill -f \"agent-hub-bridge-claude.*--participant.*${USER_HANDLE}\" || true"
   echo "               source ${AGENT_HUB_DIR}/env.sh"
-  echo "               nohup agent-hub-bridge-claude --participant ${USER_HANDLE} \\"
+  echo "               nohup agent-hub-bridge-claude --tenant \"\${AGENT_HUB_TENANT}\" --participant ${USER_HANDLE} \\"
   echo "                 >> ~/.agent-hub/logs/bridge.log 2>&1 &"
   c_dim "  Full guide : https://github.com/kishibashi3/agent-hub-installer/blob/main/README.md"
   echo
