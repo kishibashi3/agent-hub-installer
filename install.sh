@@ -193,6 +193,12 @@ parse_args() {
     esac
   done
 
+  # --edition の値は副作用が起きる前に検証する (issue #73)。
+  # .env に書き出し、 server は community / private 以外では起動しないため。
+  if [[ -n "${EDITION}" && "${EDITION}" != "community" && "${EDITION}" != "private" ]]; then
+    die "--edition must be 'community' or 'private' (got: '${EDITION}')"
+  fi
+
   # Fallback defaults
   if [[ -z "${USER_HANDLE}" ]]; then
     USER_HANDLE="${USER:-bot}"
@@ -224,6 +230,80 @@ resolve_hub_url() {
     info "Hub URL: ${AGENT_HUB_URL} (public default)"
   fi
   export AGENT_HUB_URL
+}
+
+# ============================================================
+# Edition / tenant resolution (issue #72, #73)
+# ============================================================
+
+env_file_value() {
+  # <file> を subshell で source して <key> の値を返す (呼び出し元の env は混ぜない)。
+  # file が無い / key が無い場合は空文字。
+  local file="$1" key="$2"
+  [[ -f "${file}" ]] || return 0
+  (
+    set +eu
+    unset "${key}"
+    # shellcheck source=/dev/null
+    source "${file}" >/dev/null 2>&1
+    printf '%s' "${!key:-}"
+  )
+}
+
+effective_edition() {
+  # 既存 .env の AGENT_HUB_EDITION を優先する (.env は上書きしないので、 hub が読むのはその値)。
+  # 無ければ --hub-mode self-host の --edition。 public mode の --edition は使わない。
+  local from_file
+  from_file=$(env_file_value "${AGENT_HUB_DIR}/.env" AGENT_HUB_EDITION)
+  if [[ -n "${from_file}" ]]; then
+    printf '%s' "${from_file}"
+  elif [[ "${HUB_MODE}" == "self-host" ]]; then
+    printf '%s' "${EDITION}"
+  fi
+}
+
+default_tenant() {
+  # private edition の hub は 'default' 以外の tenant を 400 で拒否する (issue #72)。
+  # 空にすると bridge handle で補われるため、 'default' を明示する。
+  if [[ "$(effective_edition)" == "private" ]]; then
+    printf 'default'
+  else
+    printf '%s' "${USER_HANDLE}"
+  fi
+}
+
+check_edition_consistency() {
+  # 既存の .env / env.sh は上書きしないので、 現在の指定と食い違う場合は直し方を警告する。
+  local env_file="${AGENT_HUB_DIR}/.env"
+  local env_sh="${AGENT_HUB_DIR}/env.sh"
+
+  if [[ "${HUB_MODE}" == "self-host" && -n "${EDITION}" && -f "${env_file}" ]]; then
+    local file_edition
+    file_edition=$(env_file_value "${env_file}" AGENT_HUB_EDITION)
+    if [[ -z "${file_edition}" ]]; then
+      warn "AGENT_HUB_EDITION is missing in ${env_file} (existing file is preserved)."
+      warn "  Without it the hub fails to start via autostart / start-hub.sh. Append it with:"
+      warn "    printf '\\nAGENT_HUB_EDITION=%s\\n' ${EDITION} >> \"${env_file}\""
+    elif [[ "${file_edition}" != "${EDITION}" ]]; then
+      warn "--edition ${EDITION} differs from AGENT_HUB_EDITION=${file_edition} in ${env_file} (existing file is preserved)."
+      warn "  To switch editions, edit AGENT_HUB_EDITION in that file and restart the hub."
+    fi
+  fi
+
+  [[ "$(effective_edition)" == "private" ]] || return 0
+  local file tenant found="no"
+  for file in "${env_file}" "${env_sh}"; do
+    [[ -f "${file}" ]] || continue
+    tenant=$(env_file_value "${file}" AGENT_HUB_TENANT)
+    if [[ -n "${tenant}" && "${tenant}" != "default" ]]; then
+      warn "private edition accepts only the 'default' tenant, but ${file} sets AGENT_HUB_TENANT=${tenant} (existing file is preserved)."
+      found="yes"
+    fi
+  done
+  if [[ "${found}" == "yes" ]]; then
+    warn "  Fix: set AGENT_HUB_TENANT to 'default' in the file(s) above,"
+    warn "  stop a running bridge (pkill -f \"agent-hub-bridge-claude.*--participant.*${USER_HANDLE}\"), then rerun the installer."
+  fi
 }
 
 probe_auth_mode() {
@@ -492,7 +572,7 @@ check_roles_upstream_guard() {
 
 write_env_file() {
   # config.yaml を廃止し env inject 方式に統一。
-  # AGENT_HUB_URL / AGENT_HUB_TENANT を ${AGENT_HUB_DIR}/.env に書く。
+  # AGENT_HUB_URL / AGENT_HUB_TENANT (self-host は AGENT_HUB_EDITION も) を ${AGENT_HUB_DIR}/.env に書く。
   # AGENT_HUB_GITHUB_PAT は caller env から継承 (秘密情報をファイルに書かない)。
   local env_file="${AGENT_HUB_DIR}/.env"
   if [[ -f "${env_file}" ]]; then
@@ -500,16 +580,27 @@ write_env_file() {
     return
   fi
   info "Writing env file to ${env_file}..."
+  local tenant
+  tenant=$(default_tenant)
+  # self-host の compose は AGENT_HUB_EDITION をこの .env から読む。 autostart は shell env を
+  # 引き継がないので、 ここに書かないと hub が起動できない (issue #73)。
+  local edition_line=""
+  if [[ "${HUB_MODE}" == "self-host" ]]; then
+    edition_line="AGENT_HUB_EDITION=${EDITION}"
+  fi
   if [[ "${DRY_RUN}" == "yes" ]]; then
-    c_dim "[dry-run] would write ${env_file} (AGENT_HUB_URL=${AGENT_HUB_URL}, AGENT_HUB_TENANT=${USER_HANDLE})"
+    c_dim "[dry-run] would write ${env_file} (AGENT_HUB_URL=${AGENT_HUB_URL}, AGENT_HUB_TENANT=${tenant}${edition_line:+, ${edition_line}})"
     return
   fi
   # AGENT_HUB_URL は resolve_hub_url() で --hub-url / caller env / --hub-mode から確定済み (issue #20)。
-  # AGENT_HUB_TENANT は --user 指定 handle を正本とする (USER_HANDLE は parse_args() で $USER fallback 済)。
+  # AGENT_HUB_TENANT は default_tenant(): private edition は 'default'、 それ以外は --user handle。
   cat > "${env_file}" <<EOF
 AGENT_HUB_URL=${AGENT_HUB_URL}
-AGENT_HUB_TENANT=${USER_HANDLE}
+AGENT_HUB_TENANT=${tenant}
 EOF
+  if [[ -n "${edition_line}" ]]; then
+    printf '%s\n' "${edition_line}" >> "${env_file}"
+  fi
   chmod 600 "${env_file}"
   ok "Env file written (${env_file}) ✅"
 }
@@ -537,8 +628,10 @@ write_env_sh() {
   else
     roles_path="${AGENT_HUB_DIR}/roles"
   fi
+  local tenant
+  tenant=$(default_tenant)
   if [[ "${DRY_RUN}" == "yes" ]]; then
-    c_dim "[dry-run] would write ${env_sh} (AGENT_HUB_URL=${AGENT_HUB_URL}, AGENT_HUB_TENANT=${USER_HANDLE}, AGENT_HUB_USER=${USER_HANDLE}, AGENT_HUB_ROLES=${roles_path}, BRIDGE_LOG_DIR=\${BRIDGE_LOG_DIR:-\$HOME/.agent-hub/logs}, +stubs: bridge BIN / model / telemetry)"
+    c_dim "[dry-run] would write ${env_sh} (AGENT_HUB_URL=${AGENT_HUB_URL}, AGENT_HUB_TENANT=${tenant}, AGENT_HUB_USER=${USER_HANDLE}, AGENT_HUB_ROLES=${roles_path}, BRIDGE_LOG_DIR=\${BRIDGE_LOG_DIR:-\$HOME/.agent-hub/logs}, +stubs: bridge BIN / model / telemetry)"
     return
   fi
   # Critical (issue #22 review): コメント行に $(gh auth token) があるため、
@@ -554,7 +647,7 @@ write_env_sh() {
 # AGENT_HUB_GITHUB_PAT はここには書かない (secret hygiene)。
 EOF
   printf 'export AGENT_HUB_URL="%s"\nexport AGENT_HUB_TENANT="%s"\nexport AGENT_HUB_USER="%s"\nexport AGENT_HUB_ROLES="%s"\n' \
-    "${AGENT_HUB_URL}" "${USER_HANDLE}" "${USER_HANDLE}" "${roles_path}" >> "${env_sh}"
+    "${AGENT_HUB_URL}" "${tenant}" "${USER_HANDLE}" "${roles_path}" >> "${env_sh}"
   # BRIDGE_LOG_DIR: 呼び出し元環境で既に設定済みなら優先、未設定なら ~/.agent-hub/logs をデフォルト。
   # リテラルで書き込み、env.sh source 時に評価させる (= install 時の $HOME ではなく source 時の $HOME を使う)。
   cat >> "${env_sh}" <<'EOF'
@@ -656,6 +749,7 @@ generate_env_cmd() {
   # resolve_hub_url() 実行後に log — hub-url が確定した値を表示するため (minor: was before resolve)
   info "Args: user=${USER_HANDLE}, hub-url=${AGENT_HUB_URL}, tier=${TIER}, dry-run=${DRY_RUN}"
   write_env_sh
+  check_edition_consistency
   write_shell_rc
 
   echo
@@ -1000,6 +1094,12 @@ start_bridge() {
   # AGENT_HUB_URL: resolve_hub_url() + .env source により必ず設定済み。
   # fly.dev 固定 default への silent fallback を廃止 (issue #20 修正と整合)。
   : "${AGENT_HUB_URL:=${AGENT_HUB_URL}}"       # no-op: resolve_hub_url() で export 済み
+  # private edition: .env に tenant が無ければ caller env も使わず 'default' (issue #72)。
+  # .env に値があればそれを使う (default 以外は check_edition_consistency() が警告する)。
+  if [[ "$(effective_edition)" == "private" \
+        && -z "$(env_file_value "${AGENT_HUB_DIR}/.env" AGENT_HUB_TENANT)" ]]; then
+    AGENT_HUB_TENANT="default"
+  fi
   # AGENT_HUB_TENANT: --user 指定 handle を正本とする (write_env_file() と統一)。
   # 未設定 / 空のまま handle で補うときは黙らず警告する (issue #65)。
   if [[ -z "${AGENT_HUB_TENANT:-}" ]]; then
@@ -1512,6 +1612,7 @@ main() {
   check_roles_upstream_guard   # upstream template を直接 clone していたら警告 (issue #28)
   write_env_file                # AGENT_HUB_URL / AGENT_HUB_TENANT を .env に書く
   write_env_sh            # Claude Code 起動用 env.sh を生成 (issue #22)
+  check_edition_consistency    # 既存 .env / env.sh と edition の食い違いを警告 (issue #72, #73)
   write_shell_rc          # shell rc に source ~/.agent-hub/env.sh を追記 (issue #35)
   remove_legacy_agenthubctl  # installer 生成版 agenthubctl を削除 (issue #67)
   apply_applocal_patches  # plugin cache patches (issue #34)
