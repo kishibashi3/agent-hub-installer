@@ -227,8 +227,8 @@ cp .env.example .env
 
 | 変数 | 説明 | 必須 |
 |---|---|---|
-| `AGENT_HUB_EDITION` | `community` (PAT 認証) または `private` (LAN 専用 trust) | ✅ |
-| `AGENT_HUB_GITHUB_PAT` | GitHub PAT (scope: `read:user`)。`community` edition のみ必須 | community 時 ✅ |
+| `AGENT_HUB_EDITION` | `community` (multi-tenant) または `private` (LAN 専用、default tenant のみ)。認証はどちらも GitHub PAT | ✅ |
+| `AGENT_HUB_GITHUB_PAT` | GitHub PAT (scope: `read:user`)。どちらの edition でも必須 | ✅ |
 | `AGENT_HUB_TENANT` | tenant 名 (省略可) | — |
 | `AGENT_HUB_URL` | bridge から見た MCP endpoint (default: `http://localhost:3000/mcp`) | ✅ |
 
@@ -250,18 +250,22 @@ curl http://localhost:3000/health      # {"status":"ok"} が返れば OK
 > 
 > ⚠️ **Dashboard を外部公開する場合**: nginx リバースプロキシ経由で Basic 認証を設定してください。設定例: [`docs/dashboard-nginx-auth.md`](docs/dashboard-nginx-auth.md)
 
-### AGENT_HUB_AUTH_MODE × client 認証方式
+### 認証方式と edition
 
-server `.env` の `AGENT_HUB_AUTH_MODE` (= `AGENT_HUB_EDITION` ではなく server 起動時に設定される認証モード) によって、bridge / Claude Code に必要な認証手段が変わります。
+hub の認証は **GitHub PAT (`pat`) のみ**です。`community` / `private` のどちらの edition でも、bridge / Claude Code には `AGENT_HUB_GITHUB_PAT` (scope: `read:user`) が必要です。
 
-| Server `AGENT_HUB_AUTH_MODE` | 用途 | Bridge 必須 env | Claude Code 必須 env |
+| `AGENT_HUB_EDITION` | 認証 | tenant | 公開範囲 |
 |---|---|---|---|
-| `pat` **(default)** | インターネット公開 / multi-tenant | `AGENT_HUB_GITHUB_PAT=ghp_...` (scope: `read:user`) | `AGENT_HUB_GITHUB_PAT` を export |
-| `trust` | localhost 専用 / LAN 内テスト | 不要 | `AGENT_HUB_USER=<handle>` のみ |
+| `community` | GitHub PAT | multi-tenant | インターネット公開可 |
+| `private` | GitHub PAT | default tenant のみ | LAN 専用 |
 
-> ⚠️ **`AGENT_HUB_AUTH_MODE=trust` は localhost 専用**: 認証なしで誰でも接続できるため、インターネット公開環境では絶対に使用しないこと。`community` edition では `pat` を使用してください。
+`AGENT_HUB_EDITION` に default はありません。未設定・空文字・上記以外の値では、server は `EditionConfigError` で起動しません。
 
-`AGENT_HUB_AUTH_MODE=trust` でブリッジが 401 Unauthorized になる場合、server 側の `AGENT_HUB_AUTH_MODE` が `pat` のままである可能性があります。`curl http://localhost:3000/health` のレスポンスで `auth_mode` フィールドを確認してください。
+server の `AGENT_HUB_AUTH_MODE` は省略できます (指定できる値は `pat` のみ)。認証なしの `trust` モードは [agent-hub#271](https://github.com/kishibashi3/agent-hub/issues/271) で廃止されており、`trust` など `pat` 以外の値を指定した server は `EditionConfigError` で起動しません。旧設定に `AGENT_HUB_AUTH_MODE=trust` が残っている場合は、削除するか `pat` にしてください。
+
+> ⚠️ **`private` edition を使う場合**: installer は `AGENT_HUB_TENANT=<handle>` を設定しますが、`private` の hub は default 以外の tenant を `400 named_tenant_not_supported` で拒否します。Step 3 の実行後に `~/.agent-hub/.env` と `~/.agent-hub/env.sh` の `AGENT_HUB_TENANT` を両方 `default` に書き換え、`pkill -f "agent-hub-bridge-claude.*--participant.*<your-handle>"` で bridge を停止してから Step 3 を再実行してください (既存の 2 ファイルは上書きされません)。
+
+bridge が 401 Unauthorized になる場合は、`AGENT_HUB_GITHUB_PAT` が export されていて有効かを確認してください。server が起動しない場合は `docker-compose logs agent-hub` で `EditionConfigError` を確認してください。
 
 ### Step 3: bridge を self-host mode で起動
 
@@ -396,6 +400,7 @@ perl -i -pe '
 
 > **注意**: `AGENT_HUB_EDITION` は v2 から **必須** になりました。未設定の場合は起動時にエラーになります。  
 > `.env` に `AGENT_HUB_EDITION=community` (インターネット公開) または `AGENT_HUB_EDITION=private` (LAN 専用) を明示してください。
+> また `trust` モードは廃止されました。`AGENT_HUB_AUTH_MODE=trust` (旧 `AUTH_MODE=trust`) が残っている場合は、削除するか `pat` にしてください。
 
 ---
 

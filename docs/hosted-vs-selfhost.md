@@ -78,14 +78,13 @@ bridge spawn・env.sh 生成・shell rc 追記は両モードで共通。
 
 ## 認証モード (Auth Mode)
 
-Hub サーバー側の認証設定（`AGENT_HUB_AUTH_MODE`）がクライアント要件を決定する。
+Hub の認証モードは `pat` のみ。edition にかかわらず client は GitHub PAT で接続する。
 
-| Server `AGENT_HUB_AUTH_MODE` | 推奨用途 | Bridge 必須設定 | Claude Code 必須設定 |
-|---|---|---|---|
-| `pat` (デフォルト) | Hosted / インターネット公開 Self-host | `AGENT_HUB_GITHUB_PAT` | `AGENT_HUB_GITHUB_PAT` |
-| `trust` | localhost / LAN 内のみ (非推奨) | 不要 | `AGENT_HUB_USER` のみ |
+| Server `AGENT_HUB_AUTH_MODE` | Bridge 必須設定 | Claude Code 必須設定 |
+|---|---|---|
+| `pat` (省略可) | `AGENT_HUB_GITHUB_PAT` | `AGENT_HUB_GITHUB_PAT` |
 
-> ⚠️ **`trust` モードはインターネット公開厳禁**: 廃止予定 ([agent-hub#271](https://github.com/kishibashi3/agent-hub/issues/271))。新規 self-host は `pat` を使用すること。
+> ⚠️ `trust` モードは廃止済み ([agent-hub#271](https://github.com/kishibashi3/agent-hub/issues/271))。`pat` 以外の値を指定した server は `EditionConfigError` で起動しない。
 
 インストーラーは常に `pat` モードを前提とし、`AGENT_HUB_GITHUB_PAT` を必須入力として扱う。
 
@@ -102,6 +101,7 @@ services:
     ports:
       - "3000:3000"
     environment:
+      AGENT_HUB_EDITION: ${AGENT_HUB_EDITION:-}  # 必須: community / private
       AGENT_HUB_AUTH_MODE: pat
       # 未設定なら docker compose が loud failure する (fail-fast: フォールバックを付けない)。
       # 値は ~/.agent-hub/.env 経由で渡す (例: `docker compose --env-file ~/.agent-hub/.env up -d`)。
@@ -133,10 +133,10 @@ docker compose ps   # STATUS: healthy を確認
 |---|---|---|---|
 | `--hub-mode public` | `AGENT_HUB_HUB_MODE=public` | `public` | Hosted (デフォルト) |
 | `--hub-mode self-host` | `AGENT_HUB_HUB_MODE=self-host` | `self-host` | Self-host |
-| `--edition community` | — | — | PAT auth (Hosted / 公開 Self-host) |
-| `--edition private` | — | — | 将来: LAN-only 向け (現状 `pat` と同義) |
+| `--edition community` | — | — | PAT auth + multi-tenant (公開 Self-host) |
+| `--edition private` | — | — | PAT auth + default tenant のみ (LAN 専用) |
 
-> `--edition` フラグは将来の拡張のために予約。現時点では `community` と `private` のいずれを指定しても動作は同じ（常に PAT auth）。
+> 認証はどちらも PAT。tenant の扱いは hub server の `AGENT_HUB_EDITION` で決まる。`--edition` フラグは server の設定を書き換えないため、`AGENT_HUB_EDITION` は別途指定する。
 
 ---
 
