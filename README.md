@@ -104,7 +104,17 @@ source ~/.agent-hub/env.sh
 nohup agent-hub-bridge-claude --tenant "${AGENT_HUB_TENANT}" --participant <your-handle> >> ~/.agent-hub/logs/bridge.log 2>&1 &
 ```
 
-> **tenant について**: installer は `AGENT_HUB_TENANT=<handle>` (self-host の `private` edition では `default`) を `~/.agent-hub/.env` と `~/.agent-hub/env.sh` に書き、bridge を `--tenant` 付きで起動します。別の tenant を使う場合は **両方のファイル**の値を書き換えてから bridge を再起動してください (installer は `.env` の値を呼び出し元 shell の env より優先します)。
+> **tenant について**: installer は `AGENT_HUB_TENANT` を `~/.agent-hub/.env` と `~/.agent-hub/env.sh` に書き、bridge を `--tenant` 付きで起動します。値は次の順で決まり、採用した値と出どころは実行時に表示されます。
+>
+> 1. self-host の `private` edition: `default` 固定
+> 2. 既存の `~/.agent-hub/.env` の値
+> 3. 呼び出し元 shell の `AGENT_HUB_TENANT` (1〜64 文字の英数字・`-`・`_`)
+> 4. 既存の `~/.agent-hub/env.sh` の値
+> 5. `--user` の handle
+>
+> 別の tenant で新規 install する場合は、先に `export AGENT_HUB_TENANT=<tenant>` してから実行してください (`AGENT_HUB_TENANT=<tenant> curl ... | bash` の形では `bash` に渡りません)。以前の install の `env.sh` を shell rc から読み込んでいる環境では、その値が呼び出し元の env になります (意図しない場合は `unset AGENT_HUB_TENANT`)。
+>
+> 既存のファイルは上書きしません。install 後に tenant を変える場合は **両方のファイル**の値を書き換えてから bridge を再起動してください。
 
 ### Step 5: Claude Code を起動して plugin を確認
 
@@ -186,7 +196,7 @@ curl -fsSL https://kishibashi3.github.io/agent-hub-installer/install.sh | bash -
 
 これで:
 - fork (`myname/agent-hub-roles`) を `~/.agent-hub/roles-repo` に clone
-- `~/.agent-hub/.env` を生成 (`AGENT_HUB_URL` / `AGENT_HUB_TENANT`)
+- `~/.agent-hub/.env` を生成 (`AGENT_HUB_URL` / `AGENT_HUB_TENANT`。tenant の決まり方は Tier 1 の「tenant について」を参照)
 - bridge worker が起動 (`AGENT_HUB_GITHUB_PAT` は caller env から継承)
 
 ### Step 5: 動作確認 + customization workflow
